@@ -50,7 +50,6 @@
         <button class="btn" onclick="showTab('tools')">🛠 Инструменты</button>
         <button class="btn" onclick="showTab('organizer')">📋 Органайзер</button>
         <button class="btn" onclick="showTab('settings')">⚙️ Настройки</button>
-        <button class="btn" onclick="showTab('admin')">👑 Админ</button>
         <button class="btn" onclick="showTab('groupchat')">💬 Групповой чат</button>
     </div>
 
@@ -83,9 +82,6 @@
 
     <!-- Настройки -->
     <div id="tab-settings" class="tab hidden"><div class="card"><h3>⚙️ Настройки</h3><p>Язык: <span id="langLabel">Русский</span></p><p>Тема: <span id="themeLabel">Тёмная</span></p><button class="btn" onclick="exportProfile()">💾 Экспорт</button><button class="btn" onclick="importProfile()">📂 Импорт</button><button class="btn btn-danger" onclick="clearAllData()">🗑 Очистить всё</button></div></div>
-
-    <!-- Админ -->
-    <div id="tab-admin" class="tab hidden"><div class="card"><h3>👑 Админ</h3><p>Размер: <span id="storageSize">0</span> байт</p><button class="btn" onclick="showStorageStats()">📊 Обновить</button><button class="btn btn-danger" onclick="clearStorage()">🗑 Очистить localStorage</button><button class="btn btn-success" onclick="backupStorage()">💾 Бэкап</button></div></div>
 
     <!-- Групповой чат -->
     <div id="tab-groupchat" class="tab hidden"><div class="card"><h3>💬 Групповой чат</h3><div id="groupChatBox" style="height:300px; overflow-y:auto; background:rgba(0,0,0,0.2); border-radius:12px; padding:12px; margin-bottom:12px;"></div><div style="display:flex; gap:8px;"><input type="text" id="groupChatInput" placeholder="Сообщение..."><button class="btn btn-primary" onclick="groupChatSend()">➤</button></div></div></div>
@@ -124,32 +120,74 @@ function storageGet(k, d = null) { return StorageManager.get(k, d); }
 function storageRemove(k) { StorageManager.remove(k); }
 
 // ================================================================
-//   ЧАТ
+//   ЧАТ (ИСПРАВЛЕННЫЙ — С API)
 // ================================================================
+const API_KEY = 'ak-KksvUWGM8jylFBBPKWL804VBdWEucrQ1';
 let chatHistory = storageGet('chat', []);
+
+function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
 function renderChat() {
     const box = document.getElementById('chatBox');
     if (!box) return;
-    box.innerHTML = chatHistory.map(m => `<div class="chat-msg ${m.role}">${m.text}</div>`).join('');
+    box.innerHTML = chatHistory.map(m => `<div class="chat-msg ${m.role}">${escapeHtml(m.text)}</div>`).join('');
     box.scrollTop = box.scrollHeight;
 }
-function sendMessage() {
+
+async function sendMessage() {
     const input = document.getElementById('chatInput');
     if (!input) return;
     const text = input.value.trim();
     if (!text) return;
+
     chatHistory.push({ role: 'user', text });
     storageSet('chat', chatHistory);
     input.value = '';
     renderChat();
-    // Простой ответ
-    setTimeout(() => {
-        const reply = ['Привет!', 'Интересно...', 'Расскажи ещё.', 'Хороший вопрос!'][Math.floor(Math.random() * 4)];
-        chatHistory.push({ role: 'bot', text: reply });
-        storageSet('chat', chatHistory);
-        renderChat();
-    }, 300);
+
+    const loading = { role: 'bot', text: '⏳ Думаю...' };
+    chatHistory.push(loading);
+    renderChat();
+
+    try {
+        const res = await fetch('https://opus.abhibots.com/v1/messages', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-api-key': API_KEY,
+                'anthropic-version': '2023-06-01'
+            },
+            body: JSON.stringify({
+                model: 'claude-sonnet-5',
+                max_tokens: 1000,
+                messages: [{ role: 'user', content: text }]
+            })
+        });
+
+        chatHistory.pop();
+
+        if (res.status === 401) {
+            chatHistory.push({ role: 'bot', text: '❌ Ошибка 401: неверный API-ключ.' });
+        } else if (res.status === 429) {
+            chatHistory.push({ role: 'bot', text: '❌ Ошибка 429: слишком много запросов, подожди.' });
+        } else if (!res.ok) {
+            chatHistory.push({ role: 'bot', text: '❌ Ошибка сети: ' + res.status });
+        } else {
+            const data = await res.json();
+            const reply = data?.content?.[0]?.text || 'Пустой ответ от модели.';
+            chatHistory.push({ role: 'bot', text: reply });
+        }
+    } catch (e) {
+        chatHistory.pop();
+        chatHistory.push({ role: 'bot', text: '❌ Сетевая ошибка: ' + e.message });
+    }
+
+    storageSet('chat', chatHistory);
+    renderChat();
 }
+
 function clearChat() { chatHistory = []; storageSet('chat', chatHistory); renderChat(); }
 function exportChat() {
     const blob = new Blob([JSON.stringify(chatHistory, null, 2)], { type: 'application/json' });
@@ -367,7 +405,7 @@ let notes = storageGet('notes', []);
 function renderNotes() {
     const list = document.getElementById('notesList');
     if (!list) return;
-    list.innerHTML = notes.map((n, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span>${n}</span><button class="btn btn-danger" onclick="removeNote(${i})">✕</button></div>`).join('');
+    list.innerHTML = notes.map((n, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span>${escapeHtml(n)}</span><button class="btn btn-danger" onclick="removeNote(${i})">✕</button></div>`).join('');
 }
 function addNote() {
     const text = document.getElementById('noteInput').value.trim();
@@ -383,7 +421,7 @@ let tasks = storageGet('tasks', []);
 function renderTasks() {
     const list = document.getElementById('tasksList');
     if (!list) return;
-    list.innerHTML = tasks.map((t, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span style="${t.done?'text-decoration:line-through;opacity:0.5':''}">${t.text}</span><div><button class="btn btn-success" onclick="toggleTask(${i})">✔</button><button class="btn btn-danger" onclick="removeTask(${i})">✕</button></div></div>`).join('');
+    list.innerHTML = tasks.map((t, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span style="${t.done?'text-decoration:line-through;opacity:0.5':''}">${escapeHtml(t.text)}</span><div><button class="btn btn-success" onclick="toggleTask(${i})">✔</button><button class="btn btn-danger" onclick="removeTask(${i})">✕</button></div></div>`).join('');
 }
 function addTask() {
     const text = document.getElementById('taskInput').value.trim();
@@ -400,7 +438,7 @@ let shop = storageGet('shop', []);
 function renderShop() {
     const list = document.getElementById('shopList');
     if (!list) return;
-    list.innerHTML = shop.map((s, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span>${s}</span><button class="btn btn-danger" onclick="removeShopItem(${i})">✕</button></div>`).join('');
+    list.innerHTML = shop.map((s, i) => `<div style="display:flex; justify-content:space-between; padding:4px 0;"><span>${escapeHtml(s)}</span><button class="btn btn-danger" onclick="removeShopItem(${i})">✕</button></div>`).join('');
 }
 function addShopItem() {
     const text = document.getElementById('shopInput').value.trim();
@@ -461,22 +499,6 @@ function importProfile() {
 function clearAllData() { if (confirm('Удалить всё?')) { localStorage.clear(); location.reload(); } }
 
 // ================================================================
-//   АДМИН
-// ================================================================
-function showStorageStats() {
-    let total = 0;
-    for (const key of Object.keys(localStorage)) total += (localStorage.getItem(key)?.length || 0);
-    document.getElementById('storageSize').textContent = total;
-}
-function clearStorage() { if (confirm('Очистить localStorage?')) { StorageManager.clear(); alert('Очищено!'); } }
-function backupStorage() {
-    const data = {};
-    for (const key of Object.keys(localStorage)) data[key] = localStorage.getItem(key);
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'backup.json'; a.click();
-}
-
-// ================================================================
 //   ГРУППОВОЙ ЧАТ (BroadcastChannel + localStorage)
 // ================================================================
 let groupMessages = storageGet('groupMessages', []);
@@ -493,7 +515,7 @@ try {
 function renderGroupChat() {
     const box = document.getElementById('groupChatBox');
     if (!box) return;
-    box.innerHTML = groupMessages.map(m => `<div style="padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.05);"><strong>${m.nick || 'Гость'}</strong> ${m.text}</div>`).join('');
+    box.innerHTML = groupMessages.map(m => `<div style="padding:4px 0; border-bottom:1px solid rgba(255,255,255,0.05);"><strong>${escapeHtml(m.nick || 'Гость')}</strong> ${escapeHtml(m.text)}</div>`).join('');
     box.scrollTop = box.scrollHeight;
 }
 function groupChatSend() {
@@ -515,7 +537,6 @@ function showTab(id) {
     if (tab) tab.classList.remove('hidden');
     document.querySelectorAll('.card button').forEach(b => b.classList.remove('btn-primary'));
     document.querySelectorAll('.card button').forEach(b => { if (b.textContent.includes(id) || b.textContent.toLowerCase().includes(id)) b.classList.add('btn-primary'); });
-    if (id === 'admin') showStorageStats();
     if (id === 'groupchat') renderGroupChat();
 }
 
