@@ -120,7 +120,7 @@ function storageGet(k, d = null) { return StorageManager.get(k, d); }
 function storageRemove(k) { StorageManager.remove(k); }
 
 // ================================================================
-//   ЧАТ (ИСПРАВЛЕННЫЙ — С API)
+//   ЧАТ (API + ПАМЯТЬ + ENTER)
 // ================================================================
 const API_KEY = 'ak-KksvUWGM8jylFBBPKWL804VBdWEucrQ1';
 let chatHistory = storageGet('chat', []);
@@ -151,7 +151,19 @@ async function sendMessage() {
     chatHistory.push(loading);
     renderChat();
 
+    // Берём последние 1000 сообщений, исключая индикатор загрузки
+    const contextMessages = chatHistory
+        .filter(m => m.text !== '⏳ Думаю...')
+        .slice(-1000)
+        .map(m => ({
+            role: m.role === 'user' ? 'user' : 'assistant',
+            content: m.text
+        }));
+
     try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 30000);
+
         const res = await fetch('https://opus.abhibots.com/v1/messages', {
             method: 'POST',
             headers: {
@@ -162,9 +174,11 @@ async function sendMessage() {
             body: JSON.stringify({
                 model: 'claude-sonnet-5',
                 max_tokens: 1000,
-                messages: [{ role: 'user', content: text }]
-            })
+                messages: contextMessages
+            }),
+            signal: controller.signal
         });
+        clearTimeout(timeout);
 
         chatHistory.pop();
 
@@ -173,10 +187,13 @@ async function sendMessage() {
         } else if (res.status === 429) {
             chatHistory.push({ role: 'bot', text: '❌ Ошибка 429: слишком много запросов, подожди.' });
         } else if (!res.ok) {
-            chatHistory.push({ role: 'bot', text: '❌ Ошибка сети: ' + res.status });
+            const errText = await res.text().catch(() => '');
+            chatHistory.push({ role: 'bot', text: `❌ Ошибка сети: ${res.status} ${errText}` });
         } else {
             const data = await res.json();
-            const reply = data?.content?.[0]?.text || 'Пустой ответ от модели.';
+            const reply = data?.content?.[0]?.text
+                || data?.choices?.[0]?.message?.content
+                || 'Пустой ответ от модели.';
             chatHistory.push({ role: 'bot', text: reply });
         }
     } catch (e) {
@@ -187,6 +204,19 @@ async function sendMessage() {
     storageSet('chat', chatHistory);
     renderChat();
 }
+
+// Enter = отправить (Shift+Enter = перенос строки)
+document.addEventListener('DOMContentLoaded', () => {
+    const input = document.getElementById('chatInput');
+    if (input) {
+        input.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                sendMessage();
+            }
+        });
+    }
+});
 
 function clearChat() { chatHistory = []; storageSet('chat', chatHistory); renderChat(); }
 function exportChat() {
